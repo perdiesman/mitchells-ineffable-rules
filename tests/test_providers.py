@@ -128,7 +128,9 @@ class TestProviders(unittest.TestCase):
             )
         self.assertEqual(result.content, response["content"])
         self.assertEqual(result.version, "3.6.2")
-        self.assertEqual(request.call_args.args[2]["path"], str(Path(context.path).resolve()))
+        self.assertEqual(
+            request.call_args.args[2]["path"], str(Path(context.path).resolve())
+        )
 
     def test_prettier_selected_final_line_includes_its_line_ending(self):
         for ending in ("", "\n", "\r\n"):
@@ -160,6 +162,104 @@ class TestProviders(unittest.TestCase):
                     self.assertEqual(
                         request.call_args.args[2]["options"]["rangeEnd"], len(source)
                     )
+
+    def test_prettier_preserves_unselected_eof_line_endings(self):
+        for ending in ("", "\n", "\r\n", "\n\n"):
+            for provider_ending in ("", "\n", "\r\n", "\n\n"):
+                with self.subTest(
+                    ending=repr(ending), provider_ending=repr(provider_ending)
+                ):
+                    source = "import {value} from 'sample';\nconst keep = 1;" + ending
+                    expected = source.replace("{value}", "{ value }")
+                    context = ProviderContext(
+                        "/tmp/sample.ts",
+                        "typescript",
+                        frozenset({1}),
+                        True,
+                        True,
+                        "commit",
+                        {},
+                    )
+
+                    def formatted_request(
+                        tool,
+                        executable,
+                        payload,
+                        timeout,
+                        provider_ending=provider_ending,
+                    ):
+                        formatted = (
+                            payload["content"]
+                            .replace("{value}", "{ value }")
+                            .rstrip("\r\n")
+                        )
+                        return {
+                            "content": formatted + provider_ending,
+                            "version": "3.8.1",
+                        }
+
+                    with (
+                        patch(
+                            "mir.providers.prettier.resolve_executable",
+                            return_value="/project/node_modules/.bin/prettier",
+                        ),
+                        patch(
+                            "mir.providers.prettier.node_request",
+                            side_effect=formatted_request,
+                        ),
+                    ):
+                        result = PrettierProvider().run(source, context, {})
+                        repeated = PrettierProvider().run(result.content, context, {})
+                    self.assertFalse(result.diagnostics)
+                    self.assertEqual(result.content, expected)
+                    self.assertFalse(repeated.diagnostics)
+                    self.assertFalse(repeated.changed)
+
+    def test_prettier_still_rejects_unselected_content_changes_with_eof_drift(self):
+        source = "const edit=1;\nconst keep = 2;\n"
+        context = ProviderContext(
+            "/tmp/sample.ts", "typescript", frozenset({1}), True, True, "commit", {}
+        )
+        with (
+            patch(
+                "mir.providers.prettier.resolve_executable",
+                return_value="/project/node_modules/.bin/prettier",
+            ),
+            patch(
+                "mir.providers.prettier.node_request",
+                return_value={
+                    "content": "const edit = 1;\nconst keep = 3;",
+                    "version": "3.8.1",
+                },
+            ),
+        ):
+            result = PrettierProvider().run(source, context, {})
+        self.assertEqual(result.content, source)
+        self.assertTrue(
+            any(
+                "outside the staged or enabled scope" in message
+                for message in result.diagnostics
+            )
+        )
+
+    def test_prettier_can_format_an_authorized_eof_line_ending(self):
+        source = "const keep = 1;\nconst edit = 2;"
+        context = ProviderContext(
+            "/tmp/sample.ts", "typescript", frozenset({2}), True, True, "commit", {}
+        )
+        with (
+            patch(
+                "mir.providers.prettier.resolve_executable",
+                return_value="/project/node_modules/.bin/prettier",
+            ),
+            patch(
+                "mir.providers.prettier.node_request",
+                return_value={"content": source + "\n", "version": "3.8.1"},
+            ),
+        ):
+            result = PrettierProvider().run(source, context, {})
+        self.assertFalse(result.diagnostics)
+        self.assertEqual(result.content, source + "\n")
 
     def test_prettier_formats_selected_styles_and_html_without_ranges(self):
         for language, source, formatted in (

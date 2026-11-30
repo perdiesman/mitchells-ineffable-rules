@@ -123,7 +123,12 @@ class PrettierProvider(BaseProvider):
             version = str(response.get("version") or version or "") or None
             if response.get("ignored"):
                 return content, version
-            current = str(response.get("content", current))
+            formatted = str(response.get("content", current))
+            if start and end < len(current.splitlines()):
+                # Prettier can drop or add the EOF newline even for an import-only range.
+                ending = current[len(current.rstrip("\r\n")) :]
+                formatted = formatted.rstrip("\r\n") + ending
+            current = formatted
         if (context.restricted or disabled) and current != content:
             changes = difflib.SequenceMatcher(
                 None,
