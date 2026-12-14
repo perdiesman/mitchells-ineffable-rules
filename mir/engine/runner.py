@@ -89,6 +89,20 @@ def _plpgsql_bodies(content: str) -> list[dict]:
     return bodies
 
 
+def _segment_rule_config(
+    rule_config: dict, line_offset: int, final_segment: bool
+) -> dict:
+    """Translate document line scopes to a psql-separated SQL fragment."""
+    translated = dict(rule_config)
+    translated["_final_segment"] = final_segment
+    for key in ("_lines", "_disabled_lines"):
+        if key in translated:
+            translated[key] = {
+                line - line_offset for line in translated[key] if line > line_offset
+            }
+    return translated
+
+
 def run_rule_check_recursively(
     rule: BaseRule,
     content: str,
@@ -96,6 +110,24 @@ def run_rule_check_recursively(
     rule_config: dict,
     lang: str,
 ) -> List[Violation]:
+    if lang == "sql":
+        from mir.rules.sql.sql_utils import sql_rule_segments
+
+        segments = sql_rule_segments(content)
+        if segments != [(0, len(content))]:
+            violations = []
+            for start, end in segments:
+                offset = content.count("\n", 0, start)
+                for violation in run_rule_check_recursively(
+                    rule,
+                    content[start:end],
+                    file_path,
+                    _segment_rule_config(rule_config, offset, end == len(content)),
+                    lang,
+                ):
+                    violation.line_number += offset
+                    violations.append(violation)
+            return violations
     violations = (
         [] if rule.only_recursive else rule.check(content, file_path, rule_config)
     )
@@ -128,6 +160,23 @@ def run_rule_fix_recursively(
     rule_config: dict,
     lang: str,
 ) -> str:
+    if lang == "sql":
+        from mir.rules.sql.sql_utils import sql_rule_segments
+
+        segments = sql_rule_segments(content)
+        if segments != [(0, len(content))]:
+            current = content
+            for start, end in reversed(segments):
+                offset = content.count("\n", 0, start)
+                fixed = run_rule_fix_recursively(
+                    rule,
+                    content[start:end],
+                    file_path,
+                    _segment_rule_config(rule_config, offset, end == len(content)),
+                    lang,
+                )
+                current = current[:start] + fixed + current[end:]
+            return current
     current = (
         content if rule.only_recursive else rule.fix(content, file_path, rule_config)
     )

@@ -1,6 +1,6 @@
 # IR-eof-newline
 
-Enforce that every SQL file ends with exactly one newline character.
+Require exactly one final newline for SQL text at the document end, preserving psql command regions.
 
 - **Auto-Fixable**: Yes
 - **Enabled by Default**: No

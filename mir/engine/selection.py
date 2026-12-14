@@ -39,7 +39,7 @@ def _expand_sql(content: str, changed: set[int]) -> set[int]:
     for token in tokens:
         if statement_start is None and token["type"] not in {"WHITESPACE", "COMMENT"}:
             statement_start = _line_at(content, token["start"])
-        if token["type"] == "SEMI":
+        if token["type"] in {"SEMI", "PSQL"}:
             end = _line_at(content, token["end"])
             ranges.append((statement_start or end, end))
             statement_start = None

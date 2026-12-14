@@ -73,6 +73,19 @@ class TestBatchExchange(unittest.TestCase):
         self.assertEqual(result["status"], "changed")
         self.assertEqual(result["path"], "queries/sample.sql")
 
+    def test_hook_exchange_preserves_psql_command_and_formats_selected_sql(self):
+        source = "\\set ON_ERROR_STOP on\nselect item_id from sample_item;\n"
+        root, manifest = self.make_exchange(source)
+        (root / "request/000000/diff").write_text(
+            "@@ -2 +2 @@\n-old\n+new\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(run_batch(self.config(root, manifest)), 0)
+        self.assertEqual(
+            (root / "result/000000/content").read_text(),
+            "\\set ON_ERROR_STOP on\nSELECT item_id FROM sample_item;\n",
+        )
+
     def test_rejects_exchange_path_escape(self):
         root, manifest = self.make_exchange(
             "select item_id from sample_table;\n",

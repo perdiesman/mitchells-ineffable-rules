@@ -199,7 +199,7 @@ def protected_sql_signature(content: str) -> tuple[tuple[str, str], ...]:
             delimiter_end = value.find("$", 1)
             delimiter = value[:delimiter_end + 1] if delimiter_end != -1 else value
             protected.append(("DOLLAR_DELIMITER", delimiter))
-        elif token_type in {"PARAM", "STRING", "OPERATOR", "CAST"}:
+        elif token_type in {"PARAM", "STRING", "OPERATOR", "CAST", "PSQL"}:
             protected.append((token_type, value))
         elif token_type == "IDENTIFIER" and value.startswith('"'):
             protected.append(("QUOTED_IDENTIFIER", value))
@@ -243,6 +243,33 @@ def protected_sql_signature(content: str) -> tuple[tuple[str, str], ...]:
         )
     return tuple(protected)
 
+def _psql_copy_from_stdin(command: str) -> bool:
+    if not re.match(r"\\copy\s", command):
+        return False
+    tokens = [
+        token
+        for token in tokenize_sql(command[5:])
+        if token["type"] not in {"WHITESPACE", "COMMENT"}
+    ]
+    depths = get_token_depths(tokens)
+    for index, token in enumerate(tokens[:-1]):
+        if (
+            depths[index] == 0
+            and token["type"] == "KEYWORD"
+            and token["value"].upper() in {"FROM", "TO"}
+        ):
+            return (
+                token["value"].upper() == "FROM"
+                and re.match(
+                    r"stdin(?=\s|;|$)",
+                    command[5 + tokens[index + 1]["start"] :],
+                    re.IGNORECASE,
+                )
+                is not None
+            )
+    return False
+
+
 @lru_cache(maxsize=32)
 def _tokenize_sql_impl(content: str) -> List[dict]:
     n = len(content)
@@ -260,15 +287,40 @@ def _tokenize_sql_impl(content: str) -> List[dict]:
                 if content[i] == '\n':
                     line_number += 1
                 i += 1
-            tokens.append({
-                "type": "WHITESPACE",
-                "value": content[start:i],
-                "start": start,
-                "end": i,
-                "line": line_number
-            })
+            tokens.append(
+                {
+                    "type": "WHITESPACE",
+                    "value": content[start:i],
+                    "start": start,
+                    "end": i,
+                    "line": line_number,
+                }
+            )
             continue
-            
+
+        # psql commands are case-sensitive client syntax, not SQL. Consume
+        # their arguments before SQL quote/comment parsing can interpret them.
+        if c == "\\":
+            start = i
+            end = content.find("\n", i)
+            i = n if end == -1 else end
+            command = content[start:i]
+            if _psql_copy_from_stdin(command):
+                # Inline COPY data is opaque until psql's terminator.
+                terminator = re.search(r"(?m)^\\\.\r?$", content[i:])
+                i = n if terminator is None else i + terminator.end()
+            tokens.append(
+                {
+                    "type": "PSQL",
+                    "value": content[start:i],
+                    "start": start,
+                    "end": i,
+                    "line": line_number,
+                }
+            )
+            line_number += content.count("\n", start, i)
+            continue
+
         # Single-line comment
         if c == '-' and i + 1 < n and content[i + 1] == '-':
             start = i
@@ -531,16 +583,61 @@ def _tokenize_sql_impl(content: str) -> List[dict]:
             continue
             
         # Fallback single char
-        tokens.append({
-            "type": "OTHER",
-            "value": c,
-            "start": i,
-            "end": i + 1,
-            "line": line_number
-        })
+        tokens.append(
+            {"type": "OTHER", "value": c, "start": i, "end": i + 1, "line": line_number}
+        )
         i += 1
-        
+
     return tokens
+
+
+def sql_rule_segments(content: str) -> list[tuple[int, int]]:
+    """Return SQL spans outside opaque psql commands and pending queries.
+
+    Keep pending queries and their continuations opaque until execution or
+    reset, including across commands such as ``\\echo`` that retain the buffer.
+    Quotes, comments and dollar-quoted bodies are already opaque to the lexer.
+    """
+    if "\\" not in content:
+        return [(0, len(content))]
+    segments = []
+    boundary = 0
+    start = 0
+    pending = False
+    opaque = False
+    for token in tokenize_sql(content):
+        if token["type"] == "SEMI":
+            if opaque:
+                start = token["end"]
+            boundary = token["end"]
+            pending = opaque = False
+        elif token["type"] == "PSQL":
+            if not opaque and start < boundary:
+                segments.append((start, boundary))
+            command = re.match(r"\\([A-Za-z]+)", token["value"])
+            if command and command.group(1) in {
+                "g",
+                "gexec",
+                "gset",
+                "gx",
+                "crosstabview",
+                "watch",
+                "r",
+                "reset",
+            }:
+                pending = opaque = False
+            else:
+                opaque = pending
+            end = token["end"]
+            if content[end : end + 1] == "\n":
+                end += 1
+            start = boundary = end
+        elif token["type"] not in {"WHITESPACE", "COMMENT"}:
+            pending = True
+    if not opaque and start < len(content):
+        segments.append((start, len(content)))
+    return segments
+
 
 def find_matching_paren(tokens: List[dict], open_idx: int) -> Optional[int]:
     if tokens[open_idx]["type"] != "PAREN" or tokens[open_idx]["value"] != "(":

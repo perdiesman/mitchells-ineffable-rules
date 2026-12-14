@@ -3,7 +3,7 @@ from mir.engine.rule_interface import BaseRule, Violation
 
 class EofNewlineRule(BaseRule):
     rule_id = "IR-eof-newline"
-    description = "Enforce that every SQL file ends with exactly one newline character."
+    description = "Require exactly one final newline for SQL text at the document end, preserving psql command regions."
     category = "general"
     is_fixable = "yes"
     enabled_by_default = False
@@ -42,6 +42,8 @@ class EofNewlineRule(BaseRule):
         return violations
 
     def check(self, content: str, file_path: str, rule_config: Dict[str, Any]) -> List[Violation]:
+        if not rule_config.get("_final_segment", True):
+            return []
         violations = []
         lines = content.splitlines()
         offending = self._find_violations(content)
@@ -59,6 +61,8 @@ class EofNewlineRule(BaseRule):
         return violations
 
     def fix(self, content: str, file_path: str, rule_config: Dict[str, Any]) -> str:
+        if not rule_config.get("_final_segment", True):
+            return content
         offending = self._find_violations(content)
         if not offending:
             return content

@@ -121,6 +121,18 @@ uv run mir/main.py --lines 12-18 path/to/file.sql
 uv run mir/main.py --staged --fix
 ```
 
+SQL scripts may mix server SQL with case-sensitive psql commands such as
+`\set` and `\gexec`. MIR preserves each client command, its pending query, and
+inline `\copy ... from stdin` data verbatim. Pending query continuations stay
+verbatim across commands such as `\echo` until execution or reset. COPY data
+ends only at an exact `\.` line; COPY exports and file inputs leave subsequent
+SQL available for formatting. The optional EOF-newline rule applies only at
+the actual document end. Ordinary SQL between those regions
+still follows the configured rules, including changed-line scopes in commit
+hooks. This prevents command-case changes and reflow across query execution
+boundaries. Long SQL literals and valid external-provider findings can still
+require source changes; MIR does not suppress those diagnostics.
+
 ### 3. Rules CLI Documentation & Help
 You can query and inspect the list of rules and details directly from the command line:
 ```bash
@@ -421,6 +433,6 @@ Releases are published from `main` through GitHub Actions and PyPI Trusted Publi
 
 *This package has been developed with **Antigravity** and **OpenAI Codex**.*
 
-*Total Cumulative Development Time: ~84.6 hours*
+*Total Cumulative Development Time: ~85.1 hours*
 
-*Last Developer Session: 2026-11-30T21:25:41Z*
+*Last Developer Session: 2026-12-14T18:17:15Z*
